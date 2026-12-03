@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Text;
 using System.Threading.Tasks;
 
@@ -27,9 +28,11 @@ public partial class LibraryImports
         //public POINT() : this(0,0) { }
     }
 
+    [SupportedOSPlatform("windows")]
     [LibraryImport("user32.dll", EntryPoint = "SetCursorPos")]
     public static partial long SetCursorPos(int x, int y);
 
+    [SupportedOSPlatform("windows")]
     [LibraryImport("user32.dll", EntryPoint = "GetCursorPos", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool GetCursorPos(out POINT lpPoint);
@@ -41,6 +44,7 @@ public partial class LibraryImports
     /// If bShow is TRUE, the display count is incremented by one. If bShow is FALSE, the display count is decremented by one.
     /// </param>
     /// <returns>The return value specifies the new display counter.</returns>
+    [SupportedOSPlatform("windows")]
     [LibraryImport("user32.dll", EntryPoint = "ShowCursor")]
     public static partial int ShowCursor([MarshalAs(UnmanagedType.Bool)] bool bShow);
 }

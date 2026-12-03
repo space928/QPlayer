@@ -1,15 +1,17 @@
-﻿using NAudio.Wave;
-using QPlayer.Audio;
+﻿using QPlayer.Audio;
 using QPlayer.Utilities;
 using QPlayer.ViewModels;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace QPlayer.Models;
@@ -21,7 +23,7 @@ namespace QPlayer.Models;
 public struct PeakFile
 {
     public const uint FILE_MAGIC = ((byte)'Q') + ((byte)'P' << 8) + ((byte)'e' << 16) + ((byte)'k' << 24);
-    public const int FILE_VERSION = 5;
+    public const int FILE_VERSION = 6_2;
     public const string FILE_EXTENSION = ".qpek";
 
     /// <summary>
@@ -31,7 +33,7 @@ public struct PeakFile
     /// <summary>
     /// The number of bits to shift the reduction factor by between each pyramid.
     /// </summary>
-    public const int REDUCTION_STEP = 1;
+    //public const int REDUCTION_STEP = 1;
     /// <summary>
     /// The minimum number of samples in a pyramid.
     /// </summary>
@@ -52,6 +54,7 @@ public struct PeakFile
     // Peak data
     public int fs;  // Sample rate
     public long length;  // The total number of uncompressed mono samples in the source file
+    public bool stereo;
     public PeakData[] peakDataPyramid;
     public float peak;
 
@@ -59,20 +62,33 @@ public struct PeakFile
     public int samplePosIncrement;
     public long[] samplePosToBytePos;
 
-    [StructLayout(LayoutKind.Explicit)]
-    public struct Sample
+    [StructLayout(LayoutKind.Explicit, Size = 4)]
+    public struct SampleMono(ushort peak, ushort rms)
     {
-        [FieldOffset(0)] public ushort peak;
-        [FieldOffset(2)] public ushort rms;
+        [FieldOffset(0)] public ushort peak = peak;
+        [FieldOffset(2)] public ushort rms = rms;
 
         [FieldOffset(0)] public uint data;
     }
 
+    [StructLayout(LayoutKind.Explicit, Size = 8)]
+    public struct SampleStereo(ushort peakL, ushort peakR, ushort rmsL, ushort rmsR)
+    {
+        [FieldOffset(0)] public ushort peakL = peakL;
+        [FieldOffset(2)] public ushort peakR = peakR;
+        [FieldOffset(4)] public ushort rmsL = rmsL;
+        [FieldOffset(6)] public ushort rmsR = rmsR;
+
+        [FieldOffset(0)] public ulong data;
+    }
+
+    //[StructLayout(LayoutKind.Explicit)]
     public struct PeakData
     {
         // How many samples each of the actual samples each sample at this level summarises
         public int reductionFactor;
-        public Sample[] samples;
+        public SampleMono[] samplesMono;
+        public SampleStereo[] samplesStereo;
     }
 }
 
@@ -139,6 +155,7 @@ internal static class PeakFileReader
         using BinaryReader reader = new(stream);
         peak.fs = reader.ReadInt32();
         peak.length = reader.ReadInt64();
+        peak.stereo = reader.ReadBoolean();
 
         if (peak.fs < 100 || peak.fs > 1000000)
             throw new MalformedException($"Peak file is corrupt! " +
@@ -154,10 +171,15 @@ internal static class PeakFileReader
         {
             var pyramid = new PeakFile.PeakData();
             pyramid.reductionFactor = compressedReader.ReadInt32();
-            pyramid.samples = new PeakFile.Sample[compressedReader.ReadInt64()];
-            for (int j = 0; j < pyramid.samples.LongLength; j++)
+            if (peak.stereo)
             {
-                pyramid.samples[j] = new() { data = compressedReader.ReadUInt32() };
+                pyramid.samplesStereo = new PeakFile.SampleStereo[compressedReader.ReadInt64()];
+                compressedReader.ReadExactly(MemoryMarshal.AsBytes(pyramid.samplesStereo.AsSpan()));
+            }
+            else
+            {
+                pyramid.samplesMono = new PeakFile.SampleMono[compressedReader.ReadInt64()];
+                compressedReader.ReadExactly(MemoryMarshal.AsBytes(pyramid.samplesMono.AsSpan()));
             }
             peak.peakDataPyramid[i] = pyramid;
         }
@@ -193,53 +215,77 @@ internal static class PeakFileReader
 
 internal static class PeakFileWriter
 {
+    private static readonly Dictionary<string, Task<PeakFile?>> peakFileJobs = [];
+    private static readonly Lock peakFileDictJobLock = new();
+
     /// <summary>
     /// Loads a <see cref="PeakFile"/> for the given audio file if it's valid, otherwise generates a 
     /// new <see cref="PeakFile"/> for an audio file if needed. 
     /// </summary>
     /// <param name="path">The path of the audio to process</param>
     /// <returns>The loaded or generated <see cref="PeakFile"/></returns>
-    public static async Task<PeakFile> LoadOrGeneratePeakFile(string path)
+    public static async Task<PeakFile?> LoadOrGeneratePeakFile(string path)
     {
         string peakFilePath = Path.ChangeExtension(path, PeakFile.FILE_EXTENSION);
         // Check if we actually need to write a new peak file
         if (await CheckForExistingPeakFile(path))
         {
-            return await Task.Run(() =>
+            try
             {
-                try
-                {
-                    using var f = File.OpenRead(peakFilePath);
-                    return PeakFileReader.ReadPeakFile(f);
-                }
-                catch (Exception ex)
-                {
-                    MainViewModel.Log($"Exception encountered while reading peak file '{path}', it will be regenerated:\n" + ex.Message,
-                        MainViewModel.LogLevel.Warning);
-                }
-                return default;
-            });
+                using var f = File.OpenRead(peakFilePath);
+                return PeakFileReader.ReadPeakFile(f);
+            }
+            catch (Exception ex)
+            {
+                MainViewModel.Log($"Exception encountered while reading peak file '{path}', it will be regenerated:\n" + ex.Message,
+                    MainViewModel.LogLevel.Warning);
+            }
+            //return null;
         }
 
-        PeakFile peakFile = default;
-        try
+        Task<PeakFile?>? job;
+        lock (peakFileDictJobLock)
         {
-            Stopwatch sw = new();
-            sw.Start();
-            peakFile = await Task.Run(() => GeneratePeakFile(path));
-            MainViewModel.Log($"Generated peak file for '{Path.GetFileName(path)}' in {sw.Elapsed:mm\\:ss\\.fff}", MainViewModel.LogLevel.Debug);
-            sw.Restart();
-            using var f = File.Open(peakFilePath, FileMode.Create, FileAccess.Write);
-            await Task.Run(() => WritePeakFile(peakFile, f));
-            MainViewModel.Log($"   wrote peak file for '{Path.GetFileName(path)}' in {sw.Elapsed:mm\\:ss\\.fff}", MainViewModel.LogLevel.Debug);
-        }
-        catch (Exception ex)
-        {
-            MainViewModel.Log($"Exception encountered while generating peak file for '{Path.GetFileName(path)}':\n" + ex.Message,
-                MainViewModel.LogLevel.Error);
+            if (!peakFileJobs.TryGetValue(path, out job))
+            {
+                job = Task.Run(async () =>
+                {
+                    var res = await GeneratePeakFileJob(path, peakFilePath);
+                    lock (peakFileDictJobLock)
+                    {
+                        peakFileJobs.Remove(path);
+                    }
+                    return res;
+                });
+                peakFileJobs.TryAdd(path, job);
+            }
         }
 
-        return peakFile;
+        return await job;
+
+        static async Task<PeakFile?> GeneratePeakFileJob(string path, string peakFilePath)
+        {
+            try
+            {
+                Stopwatch sw = new();
+                sw.Start();
+                var peakFile = await Task.Run(() => GeneratePeakFile(path));
+                MainViewModel.Log($"Generated peak file for '{Path.GetFileName(path)}' in {sw.Elapsed:mm\\:ss\\.fff}", MainViewModel.LogLevel.Debug);
+
+                sw.Restart();
+                using var f = File.Open(peakFilePath, FileMode.Create, FileAccess.Write);
+                await Task.Run(() => WritePeakFile(peakFile, f));
+                MainViewModel.Log($"   wrote peak file for '{Path.GetFileName(path)}' in {sw.Elapsed:mm\\:ss\\.fff}", MainViewModel.LogLevel.Debug);
+
+                return peakFile;
+            }
+            catch (Exception ex)
+            {
+                MainViewModel.Log($"Exception encountered while generating peak file for '{Path.GetFileName(path)}':\n" + ex.Message,
+                    MainViewModel.LogLevel.Error);
+            }
+            return null;
+        }
     }
 
     private static async Task<bool> CheckForExistingPeakFile(string path)
@@ -304,100 +350,208 @@ internal static class PeakFileWriter
 
         peakFile.fs = sourceAudio.WaveFormat.SampleRate;
         peakFile.samplePosIncrement = PeakFile.SAMPLE_POS_INCREMENT;
+        peakFile.stereo = sourceAudio.WaveFormat.Channels == 2;
 
         // Generate peak data
         using TemporaryList<PeakFile.PeakData> pyramids = [];
-        using TemporaryList<long> filePositions = [];
 
         // Generate the peaks for the first pyramid from the audio file
-        float maxPeak = 0;
-        float[] sourceBuffer = new float[sourceAudio.WaveFormat.Channels * 4 * PeakFile.MIN_REDUCTION];
-        int samplesPerSample = sourceBuffer.Length;
-        PeakFile.PeakData pyramid = new();
-        pyramid.reductionFactor = PeakFile.MIN_REDUCTION;
-        using TemporaryList<PeakFile.Sample> samples = [];
-        int filePosSamplesRead = 0;
-        do
-        {
-            // Read a number of samples to average together
-            int read = 0;
-            do
-            {
-                int toRead = samplesPerSample - read;
-                toRead = Math.Min(toRead, PeakFile.SAMPLE_POS_INCREMENT - filePosSamplesRead);
-
-                int lastRead = sourceAudio.Read(sourceBuffer, read, toRead, true);
-                read += lastRead;
-                filePosSamplesRead += lastRead;
-                if (filePosSamplesRead == PeakFile.SAMPLE_POS_INCREMENT)
-                {
-                    filePosSamplesRead = 0;
-                    filePositions.Add(sourceAudio.Position);
-                }
-                if (lastRead == 0)
-                    break;
-            } while (read < samplesPerSample);
-            peakFile.length += read;
-            if (read < samplesPerSample)
-                break;
-
-            // Compute the peak and rms of the samples
-            MeteringSampleProviderVec.ComputePeakRMSMono(sourceBuffer, out var max, out var rmsFloat);
-            ushort peak = (ushort)(max * ushort.MaxValue);
-            ushort rms = (ushort)(rmsFloat * ushort.MaxValue);
-
-            maxPeak = MathF.Max(maxPeak, max);
-
-            samples.Add(new PeakFile.Sample() { peak = peak, rms = rms });
-        } while (true);
-
-        pyramid.samples = samples.ToArray();
-        //if (samples.Count >= PeakFile.MIN_SAMPLES)
-        pyramids.Add(pyramid);
-        peakFile.length /= sourceAudio.WaveFormat.Channels;
-
-        peakFile.samplePosToBytePos = filePositions.ToArray();
-        peakFile.peak = maxPeak;
-
-        // Now compute all subsequant pyramids from the previous pyramid
-        int currReduction = PeakFile.MIN_REDUCTION << PeakFile.REDUCTION_STEP;
-        do
-        {
-            pyramid = new();
-            samples.Clear();
-            pyramid.reductionFactor = currReduction;
-            samplesPerSample = 1 << PeakFile.REDUCTION_STEP;
-            var lastPyramid = pyramids[^1].samples;
-
-            int i = 0;
-            do
-            {
-                float max = 0;
-                float sqrSum = 0;
-                int y = 0;
-                for (y = 0; y < samplesPerSample && i < lastPyramid.Length; y++, i++)
-                {
-                    float p = lastPyramid[i].peak * (1 / (float)ushort.MaxValue);
-                    float r = lastPyramid[i].rms * (1 / (float)ushort.MaxValue);
-                    max = Math.Max(p, max);
-                    sqrSum += r * r;
-                }
-                ushort peak = (ushort)(max * ushort.MaxValue);
-                ushort rms = (ushort)(Math.Sqrt(sqrSum / y) * ushort.MaxValue);
-                samples.Add(new PeakFile.Sample() { peak = peak, rms = rms });
-            } while (i < lastPyramid.Length);
-
-            currReduction <<= PeakFile.REDUCTION_STEP;
-            pyramid.samples = samples.ToArray();
-            if (pyramid.samples.Length >= PeakFile.MIN_SAMPLES)
-                pyramids.Add(pyramid);
-            else
-                break;
-        } while (true);
-
-        peakFile.peakDataPyramid = pyramids.Reverse().ToArray();
+        if (sourceAudio.WaveFormat.Channels == 2)
+            CreatePyramidStereo(sourceAudio, ref peakFile);
+        else
+            CreatePyramidMono(sourceAudio, ref peakFile);
 
         return peakFile;
+
+        static void CreatePyramidStereo(QAudioFileReader sourceAudio, ref PeakFile peakFile)
+        {
+            using TemporaryList<PeakFile.PeakData> pyramids = [];
+
+            // Generate initial pyramid from file
+            {
+                using TemporaryList<long> filePositions = [];
+                using TemporaryList<PeakFile.SampleStereo> samples = [];
+
+                float[] sourceBuffer = new float[sourceAudio.WaveFormat.Channels * 4 * PeakFile.MIN_REDUCTION];
+                int samplesPerSample = sourceBuffer.Length;
+                PeakFile.PeakData pyramid = new();
+                pyramid.reductionFactor = PeakFile.MIN_REDUCTION;
+                int filePosSamplesRead = 0;
+                float maxPeak = 0;
+
+                do
+                {
+                    // Read a number of samples to average together
+                    int read = 0;
+                    do
+                    {
+                        int toRead = samplesPerSample - read;
+                        toRead = Math.Min(toRead, PeakFile.SAMPLE_POS_INCREMENT - filePosSamplesRead);
+
+                        int lastRead = sourceAudio.Read(sourceBuffer, read, toRead, true);
+                        read += lastRead;
+                        // Update the filePositions list
+                        filePosSamplesRead += lastRead;
+                        if (filePosSamplesRead == PeakFile.SAMPLE_POS_INCREMENT)
+                        {
+                            filePosSamplesRead = 0;
+                            filePositions.Add(sourceAudio.Position);
+                        }
+                        if (lastRead == 0)
+                            break;
+                    } while (read < samplesPerSample);
+                    peakFile.length += read;
+                    // TODO: Handle the end of the file not being processed here
+                    if (read < samplesPerSample)
+                        break;
+
+                    // Compute the peak and rms of the samples
+                    VectorExtensions.ComputePeakRMSStereo(sourceBuffer, out var max, out var rms);
+                    maxPeak = MathF.Max(maxPeak, MathF.Max(max[0], max[1]));
+                    max *= ushort.MaxValue;
+                    rms *= ushort.MaxValue;
+                    ushort peakL = (ushort)max[0];
+                    ushort peakR = (ushort)max[1];
+                    ushort rmsL = (ushort)rms[0];
+                    ushort rmsR = (ushort)rms[1];
+
+                    samples.Add(new PeakFile.SampleStereo(peakL, peakR, rmsL, rmsR));
+                } while (true);
+
+                pyramid.samplesStereo = samples.ToArray();
+
+                peakFile.length /= sourceAudio.WaveFormat.Channels;
+                peakFile.samplePosToBytePos = filePositions.ToArray();
+                peakFile.peak = maxPeak;
+
+                pyramids.Add(pyramid);
+            }
+
+            // Reduce the pyramid
+            {
+                int currReduction = PeakFile.MIN_REDUCTION << 1;
+
+                do
+                {
+                    var lastPyramid = pyramids[^1].samplesStereo;
+                    PeakFile.PeakData pyramid = new();
+                    pyramid.reductionFactor = currReduction;
+                    pyramid.samplesStereo = new PeakFile.SampleStereo[lastPyramid.Length >> 1];
+
+                    VectorExtensions.ReducePeakRMSStereo(pyramids[^1].samplesStereo, pyramid.samplesStereo);
+
+                    currReduction <<= 1;
+                    if (pyramid.samplesStereo.Length >= PeakFile.MIN_SAMPLES)
+                        pyramids.Add(pyramid);
+                    else
+                        break;
+                } while (true);
+
+                peakFile.peakDataPyramid = pyramids.Reverse().ToArray();
+            }
+        }
+
+        static void CreatePyramidMono(QAudioFileReader sourceAudio, ref PeakFile peakFile)
+        {
+            using TemporaryList<PeakFile.PeakData> pyramids = [];
+
+            // Generate initial pyramid from file
+            {
+                using TemporaryList<long> filePositions = [];
+                using TemporaryList<PeakFile.SampleMono> samples = [];
+
+                float[] sourceBuffer = new float[sourceAudio.WaveFormat.Channels * 4 * PeakFile.MIN_REDUCTION];
+                int samplesPerSample = sourceBuffer.Length;
+                PeakFile.PeakData pyramid = new();
+                pyramid.reductionFactor = PeakFile.MIN_REDUCTION;
+                int filePosSamplesRead = 0;
+                float maxPeak = 0;
+
+                do
+                {
+                    // Read a number of samples to average together
+                    int read = 0;
+                    do
+                    {
+                        int toRead = samplesPerSample - read;
+                        toRead = Math.Min(toRead, PeakFile.SAMPLE_POS_INCREMENT - filePosSamplesRead);
+
+                        int lastRead = sourceAudio.Read(sourceBuffer, read, toRead, true);
+                        read += lastRead;
+                        // Update the filePositions list
+                        filePosSamplesRead += lastRead;
+                        if (filePosSamplesRead == PeakFile.SAMPLE_POS_INCREMENT)
+                        {
+                            filePosSamplesRead = 0;
+                            filePositions.Add(sourceAudio.Position);
+                        }
+                        if (lastRead == 0)
+                            break;
+                    } while (read < samplesPerSample);
+                    peakFile.length += read;
+                    if (read < samplesPerSample)
+                        break;
+
+                    // Compute the peak and rms of the samples
+                    VectorExtensions.ComputePeakRMSMono(sourceBuffer, out var max, out var rmsFloat);
+                    ushort peak = (ushort)(max * ushort.MaxValue);
+                    ushort rms = (ushort)(rmsFloat * ushort.MaxValue);
+
+                    maxPeak = MathF.Max(maxPeak, max);
+
+                    samples.Add(new PeakFile.SampleMono(peak, rms));
+                } while (true);
+
+                pyramid.samplesMono = samples.ToArray();
+
+                peakFile.length /= sourceAudio.WaveFormat.Channels;
+                peakFile.samplePosToBytePos = filePositions.ToArray();
+                peakFile.peak = maxPeak;
+
+                pyramids.Add(pyramid);
+            }
+
+            // Reduce the pyramid
+            {
+                int currReduction = PeakFile.MIN_REDUCTION << 1;
+                int samplesPerSample = 0;
+                do
+                {
+                    var lastPyramid = pyramids[^1].samplesMono;
+                    PeakFile.PeakData pyramid = new();
+                    var samples = new TemporaryList<PeakFile.SampleMono>(lastPyramid.Length >> 1);
+                    pyramid.reductionFactor = currReduction;
+                    samplesPerSample = 2;
+
+                    int i = 0;
+                    do
+                    {
+                        float max = 0;
+                        float sqrSum = 0;
+                        int y = 0;
+                        for (y = 0; y < samplesPerSample && i < lastPyramid.Length; y++, i++)
+                        {
+                            float p = lastPyramid[i].peak * (1 / (float)ushort.MaxValue);
+                            float r = lastPyramid[i].rms * (1 / (float)ushort.MaxValue);
+                            max = Math.Max(p, max);
+                            sqrSum += r * r;
+                        }
+                        ushort peak = (ushort)(max * ushort.MaxValue);
+                        ushort rms = (ushort)(Math.Sqrt(sqrSum / y) * ushort.MaxValue);
+                        samples.Add(new PeakFile.SampleMono(peak, rms));
+                    } while (i < lastPyramid.Length);
+
+                    currReduction <<= 1;
+                    pyramid.samplesMono = samples.ToArray();
+                    if (pyramid.samplesMono.Length >= PeakFile.MIN_SAMPLES)
+                        pyramids.Add(pyramid);
+                    else
+                        break;
+                } while (true);
+
+                peakFile.peakDataPyramid = pyramids.Reverse().ToArray();
+            }
+        }
     }
 
     private static void WritePeakFile(PeakFile peakFile, Stream stream)
@@ -414,6 +568,7 @@ internal static class PeakFileWriter
 
         writer.Write(peakFile.fs);
         writer.Write(peakFile.length);
+        writer.Write(peakFile.stereo);
 
         writer.Write(peakFile.samplePosIncrement);
 
@@ -425,11 +580,15 @@ internal static class PeakFileWriter
             {
                 var pyramid = peakFile.peakDataPyramid[i];
                 compressedWriter.Write(pyramid.reductionFactor);
-                compressedWriter.Write(pyramid.samples.LongLength);
-                for (int j = 0; j < pyramid.samples.LongLength; j++)
+                if (peakFile.stereo)
                 {
-                    var sample = pyramid.samples[j];
-                    compressedWriter.Write(sample.data);
+                    compressedWriter.Write(pyramid.samplesStereo.LongLength);
+                    compressedWriter.Write(MemoryMarshal.AsBytes(pyramid.samplesStereo));
+                }
+                else
+                {
+                    compressedWriter.Write(pyramid.samplesMono.LongLength);
+                    compressedWriter.Write(MemoryMarshal.AsBytes(pyramid.samplesMono));
                 }
             }
 
