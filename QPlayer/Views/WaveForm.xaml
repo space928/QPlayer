@@ -37,20 +37,23 @@
                        FontSize="{Binding TimeStampFontSize, RelativeSource={RelativeSource AncestorType={x:Type local:WaveForm}}}" 
                        HorizontalAlignment="Right" VerticalAlignment="Center" Padding="5,0"/>
         </Grid>
-        <Grid>
+        <Grid MouseWheel="Graph_MouseWheel">
             <TextBlock Padding="2" Text="Waveform is being displayed in another window..." 
                        TextAlignment="Center" TextWrapping="Wrap" VerticalAlignment="Center"
                        Visibility="{Binding InvWaveFormVisible, RelativeSource={RelativeSource AncestorType={x:Type local:WaveForm}}}"/>
             <TextBlock Padding="2" Text="Waveform loading..." 
                        TextAlignment="Center" TextWrapping="Wrap" VerticalAlignment="Center"
                        Visibility="{Binding WaveFormLoading, RelativeSource={RelativeSource AncestorType={x:Type local:WaveForm}}}"/>
-            <Rectangle x:Name="Graph" SizeChanged="WaveForm_SizeChanged" MouseDown="Graph_MouseDown" Cursor="IBeam"
+            <local:WaveFormCanvas x:Name="Graph" SizeChanged="WaveForm_SizeChanged" MouseDown="Graph_MouseDown" Cursor="IBeam"
+                                  Visibility="{Binding WaveFormVisible, RelativeSource={RelativeSource AncestorType={x:Type local:WaveForm}}}"
+                                  Renderer="{Binding WaveFormRenderer, RelativeSource={RelativeSource AncestorType={x:Type local:WaveForm}}}"/>
+            <!--<Rectangle x:Name="Graph" SizeChanged="WaveForm_SizeChanged" MouseDown="Graph_MouseDown" Cursor="IBeam"
                        Visibility="{Binding WaveFormVisible, RelativeSource={RelativeSource AncestorType={x:Type local:WaveForm}}}">
                 <Rectangle.Fill>
                     <DrawingBrush Drawing="{Binding WaveFormRenderer.WaveFormDrawing, RelativeSource={RelativeSource AncestorType={x:Type local:WaveForm}}}" 
-                                  AlignmentY="Bottom" AlignmentX="Left" Stretch="Uniform"/>
+                                  AlignmentY="Bottom" AlignmentX="Left" Stretch="None"/>
                 </Rectangle.Fill>
-            </Rectangle>
+            </Rectangle>-->
             <Button Content="Z"
                     Command="{Binding ResetZoomCommand, RelativeSource={RelativeSource AncestorType={x:Type local:WaveForm}}}"
                     FontSize="8" Width="16" Height="16" Padding="0"

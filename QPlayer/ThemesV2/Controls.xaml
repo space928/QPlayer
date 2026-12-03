@@ -1634,7 +1634,35 @@
     </Style>
 
     <Style TargetType="{x:Type GridSplitter}">
-        <Setter Property="Background" Value="{DynamicResource AREghZyBrush.Primary.2.Border.Static}" />
+        <!--<Setter Property="Background" Value="{DynamicResource AREghZyBrush.Primary.2.Border.Static}" />-->
+        <Setter Property="Background" Value="{DynamicResource AREghZyBrush.Primary.2.Background.Static}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource AREghZyBrush.Primary.3.Border.Static}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="Background">
+            <Setter.Value>
+                <DrawingBrush TileMode="Tile"
+              Viewport="0,0,2,2"
+              ViewportUnits="Absolute">
+                    <DrawingBrush.Drawing>
+                        <DrawingGroup>
+                            <GeometryDrawing Brush="{DynamicResource AREghZyBrush.Deep.2.Background.Static}">
+                                <GeometryDrawing.Geometry>
+                                    <RectangleGeometry Rect="0,0,2,2"/>
+                                </GeometryDrawing.Geometry>
+                            </GeometryDrawing>
+                            <GeometryDrawing Brush="{DynamicResource AREghZyBrush.Primary.3.Border.Static}">
+                                <GeometryDrawing.Geometry>
+                                    <GeometryGroup>
+                                        <RectangleGeometry Rect="0,0,1,1"/>
+                                        <RectangleGeometry Rect="1,1,1,1"/>
+                                    </GeometryGroup>
+                                </GeometryDrawing.Geometry>
+                            </GeometryDrawing>
+                        </DrawingGroup>
+                    </DrawingBrush.Drawing>
+                </DrawingBrush>
+            </Setter.Value>
+        </Setter>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="{x:Type GridSplitter}">

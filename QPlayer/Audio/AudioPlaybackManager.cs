@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -366,6 +367,7 @@ public class AudioPlaybackManager : IDisposable
     }
 }
 
+[SupportedOSPlatform("windows")]
 public static partial class AVRTLib
 {
     [LibraryImport("avrt")]

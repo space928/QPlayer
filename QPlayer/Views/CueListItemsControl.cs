@@ -14,7 +14,70 @@ namespace QPlayer.Views;
 
 internal class CueListItemsControl : ItemsControl
 {
+    private const int MAX_RECYCLED_CONTAINERS = 32;
+    private readonly Queue<DependencyObject> recycledContainers = [];
+
     protected override AutomationPeer OnCreateAutomationPeer() => new CueListItemsControlAutomationPeer(this);
+
+    internal ScrollViewer ScrollHost => GetScrollHost(this);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_ScrollHost")]
+    private extern static ScrollViewer GetScrollHost(ItemsControl @this);
+
+    /*static CueListItemsControl()
+    {
+        ItemsPanelProperty.OverrideMetadata(typeof(CueListItemsControl), new FrameworkPropertyMetadata(GetDefaultItemsPanelTemplate(), OnItemsPanelChanged));
+    }
+
+    private static void OnItemsPanelChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        ((CueListItemsControl)d).OnItemsPanelChanged((ItemsPanelTemplate)e.OldValue, (ItemsPanelTemplate)e.NewValue);
+    }
+
+    private static ItemsPanelTemplate GetDefaultItemsPanelTemplate()
+    {
+        ItemsPanelTemplate itemsPanelTemplate = new(new FrameworkElementFactory(typeof(VirtualizingStackPanel)));
+        itemsPanelTemplate.Seal();
+        return itemsPanelTemplate;
+    }*/
+
+    protected override void ClearContainerForItemOverride(DependencyObject element, object item)
+    {
+        if (element is ContentPresenter && recycledContainers.Count < MAX_RECYCLED_CONTAINERS)
+            recycledContainers.Enqueue(element);
+
+        base.ClearContainerForItemOverride(element, item);
+    }
+
+    protected override void PrepareContainerForItemOverride(DependencyObject element, object item)
+    {
+        if (element is ContentPresenter content)
+        {
+            /*if (content.ContentTemplate != ItemTemplate)
+                content.ContentTemplate = ItemTemplate;
+            content.ContentTemplateSelector = ItemTemplateSelector;
+            content.ContentStringFormat = ItemStringFormat;*/
+            if (content.Content != item)
+                content.Content = item;
+            return;
+        }
+
+        base.PrepareContainerForItemOverride(element, item);
+    }
+
+    protected override DependencyObject GetContainerForItemOverride()
+    {
+        if (recycledContainers.TryDequeue(out var container))
+            return container;
+
+        var presenter = new ContentPresenter
+        {
+            ContentTemplate = ItemTemplate,
+            ContentTemplateSelector = ItemTemplateSelector,
+            ContentStringFormat = ItemStringFormat
+        };
+        return presenter;
+    }
 }
 
 internal class CueListItemsControlAutomationPeer : FrameworkElementAutomationPeer//, IItemContainerProvider
@@ -23,14 +86,6 @@ internal class CueListItemsControlAutomationPeer : FrameworkElementAutomationPee
     {
 
     }
-
-    /*protected override string GetNameCore()
-    {
-        var name = base.GetNameCore();
-        if (string.IsNullOrEmpty(name))
-            name = DataContext?.NamePreview ?? string.Empty;
-        return name;
-    }*/
 
     protected override string GetClassNameCore() => "CueListItemsControl";
 
@@ -48,8 +103,8 @@ internal class CueListItemsControlAutomationPeer : FrameworkElementAutomationPee
 
     private IScrollProvider? GetScrollProvider()
     {
-        var itemsControl = (CueListItemsControl)Owner;
-        if (GetScrollHost(itemsControl) is not ScrollViewer scroll)
+        var panel = (CueListItemsControl)Owner;
+        if (panel.ScrollHost is not ScrollViewer scroll)
             return null;
 
         AutomationPeer automationPeer = CreatePeerForElement(scroll);
@@ -60,8 +115,8 @@ internal class CueListItemsControlAutomationPeer : FrameworkElementAutomationPee
         return provider;
     }
 
-    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_ScrollHost")]
-    private static extern ScrollViewer GetScrollHost(ItemsControl control);
+    //[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_ScrollHost")]
+    //private static extern ScrollViewer GetScrollHost(ItemsControl control);
 
     protected override List<AutomationPeer> GetChildrenCore()
     {
@@ -71,14 +126,20 @@ internal class CueListItemsControlAutomationPeer : FrameworkElementAutomationPee
         var generator = control.ItemContainerGenerator;
         for (int i = 0; i < count; i++)
         {
-            var container = generator.ContainerFromIndex(i);
-            if (VisualTreeHelper.GetChildrenCount(container) == 0)
+            var container = generator.ContainerFromIndex(i); //control.Items[i];
+            if (container == null)
                 continue;
+            if (container is not CueDataControl cdc)
+            {
+                if (VisualTreeHelper.GetChildrenCount(container) == 0)
+                    continue;
 
-            if (VisualTreeHelper.GetChild(container, 0) is not CueDataControl child)
-                continue;
+                if (VisualTreeHelper.GetChild(container, 0) is not CueDataControl child)
+                    continue;
+                cdc = child;
+            }
 
-            if ((FromElement(child) ?? CreatePeerForElement(child)) is not AutomationPeer peer)
+            if ((FromElement(cdc) ?? CreatePeerForElement(cdc)) is not AutomationPeer peer)
                 continue;
 
             peers.Add(peer);

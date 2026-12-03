@@ -145,6 +145,8 @@ public static class UndoManager
                 undoStack.PopStart();
 
             UndoStackChanged?.Invoke();
+            if (path.Contains("Parent")) // This is usually indicative of a broken cue action which forgot to make an undo group.
+                Debugger.Break();
         }
 
         // MainViewModel.Log($"[UNDO] Registered {undoStack.MutablePeekEnd()}");

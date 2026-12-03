@@ -17,7 +17,8 @@
         <Label Content="Cue Information" Background="{DynamicResource AREghZyBrush.Primary.3.Background.Static}" FontWeight="Bold" Margin="8,8,0,0"/>
         <DockPanel ToolTip="The numeric (decimal) ID number for this cue, this should be unique to this cue and sequential within the cue stack. This is also reffered to as a 'QID'.">
             <Label Content="Cue ID"/>
-            <local:TextField Text="{Binding QID, UpdateSourceTrigger=Default}" DockPanel.Dock="Right" Margin="8,2,2,2"/>
+            <Label Content="{Binding ParentIdPreview}"/>
+            <local:TextField Text="{Binding QID, UpdateSourceTrigger=Default}" DockPanel.Dock="Right" Margin="2,2,2,2"/>
         </DockPanel>
         <DockPanel ToolTip="A short name to identify the cue in the cue stack.">
             <Label Content="Cue Name"/>

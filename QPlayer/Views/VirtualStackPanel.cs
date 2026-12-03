@@ -6,6 +6,7 @@ using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Windows;
 using System.Windows.Automation.Peers;
@@ -25,7 +26,6 @@ public class VirtualStackPanel : VirtualizingPanel, IScrollInfo
 {
     private readonly ScrollData scrollData = new();
     private bool invalidateChildren = true;
-    private ScrollViewer? scrollHost;
     private ItemsControl? itemsOwner;
     private double itemLength;
     private int prevFirstVisible;
@@ -72,6 +72,7 @@ public class VirtualStackPanel : VirtualizingPanel, IScrollInfo
             }
         }
     }
+    public ItemsControl? ItemsControl => itemsOwner;
     protected override bool CanHierarchicallyScrollAndVirtualizeCore => true;
 
     private bool IsScrolling => scrollData.scrollOwner != null;
@@ -80,10 +81,10 @@ public class VirtualStackPanel : VirtualizingPanel, IScrollInfo
     {
         get
         {
-            if (scrollHost == null || itemsOwner == null)
+            if (ScrollOwner == null || itemsOwner == null)
                 return 0;
 
-            var pos = Orientation == Orientation.Horizontal ? scrollHost.HorizontalOffset : scrollHost.VerticalOffset;
+            var pos = Orientation == Orientation.Horizontal ? ScrollOwner.HorizontalOffset : ScrollOwner.VerticalOffset;
             pos /= itemLength;
             return Math.Max(0, (int)Math.Floor(pos));
         }
@@ -93,11 +94,11 @@ public class VirtualStackPanel : VirtualizingPanel, IScrollInfo
     {
         get
         {
-            if (scrollHost == null || itemsOwner == null)
+            if (ScrollOwner == null || itemsOwner == null)
                 return 0;
 
-            var pos = Orientation == Orientation.Horizontal ? scrollHost.HorizontalOffset : scrollHost.VerticalOffset;
-            pos += Orientation == Orientation.Horizontal ? scrollHost.ViewportWidth : scrollHost.ViewportHeight;
+            var pos = Orientation == Orientation.Horizontal ? ScrollOwner.HorizontalOffset : ScrollOwner.VerticalOffset;
+            pos += Orientation == Orientation.Horizontal ? ScrollOwner.ViewportWidth : ScrollOwner.ViewportHeight;
             pos /= itemLength;
             return (int)Math.Ceiling(pos) + 1;
         }
@@ -107,25 +108,25 @@ public class VirtualStackPanel : VirtualizingPanel, IScrollInfo
 
     private void ResetVirtualChildren()
     {
-        var prevScrollHost = scrollHost;
-        scrollHost = FindScrollHost();
-        //ScrollOwner = scrollHost;
+        var prevScrollOwner = ScrollOwner;
+        ScrollOwner = FindScrollOwner();
+        //ScrollOwner = ScrollOwner;
         itemsOwner = ItemsControl.GetItemsOwner(this);
         OnClearChildren();
         itemLength = MeasureFirstChild() + 4; // Magic number, no idea why it's needed
         //GenerateChildren();
-        scrollHost?.ScrollChanged += ScrollHost_ScrollChanged;
-        scrollHost?.SizeChanged += ScrollHost_SizeChanged;
-        prevScrollHost?.ScrollChanged -= ScrollHost_ScrollChanged;
-        prevScrollHost?.SizeChanged -= ScrollHost_SizeChanged;
+        ScrollOwner?.ScrollChanged += ScrollOwner_ScrollChanged;
+        ScrollOwner?.SizeChanged += ScrollOwner_SizeChanged;
+        prevScrollOwner?.ScrollChanged -= ScrollOwner_ScrollChanged;
+        prevScrollOwner?.SizeChanged -= ScrollOwner_SizeChanged;
     }
 
-    private void ScrollHost_SizeChanged(object sender, SizeChangedEventArgs e)
+    private void ScrollOwner_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         InvalidateMeasure();
     }
 
-    private void ScrollHost_ScrollChanged(object sender, ScrollChangedEventArgs e)
+    private void ScrollOwner_ScrollChanged(object sender, ScrollChangedEventArgs e)
     {
         InvalidateMeasure();
     }
@@ -656,14 +657,21 @@ public class VirtualStackPanel : VirtualizingPanel, IScrollInfo
         return 1;*/
     }
 
-    private ScrollViewer? FindScrollHost()
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_ScrollHost")]
+    private extern static ScrollViewer? GetScrollHost(ItemsControl @this);
+
+    private ScrollViewer? FindScrollOwner()
     {
         var itemsOwner = ItemsControl.GetItemsOwner(this);
+        {
+            if (GetScrollHost(itemsOwner) is ScrollViewer scrollOwner)
+                return scrollOwner;
+        }
         DependencyObject obj = this;
         while (obj != itemsOwner && obj != null)
         {
-            if (obj is ScrollViewer scrollHost)
-                return scrollHost;
+            if (obj is ScrollViewer scrollOwner)
+                return scrollOwner;
 
             obj = VisualTreeHelper.GetParent(obj);
         }

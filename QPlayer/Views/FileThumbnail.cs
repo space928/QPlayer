@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.Marshalling;
+using System.Runtime.Versioning;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows;
@@ -83,6 +84,7 @@ public partial class FileThumbnail : Image
     {
         public static readonly Guid IShellItemGuid = Guid.Parse("43826D1E-E718-42EE-BC55-A1E261C37BFE");
 
+        [SupportedOSPlatform("windows")]
         [LibraryImport("shell32.dll", StringMarshalling = StringMarshalling.Utf16)]
         public static partial int SHCreateItemFromParsingName(
             [MarshalAs(UnmanagedType.LPWStr)] string pszPath, 
@@ -90,6 +92,7 @@ public partial class FileThumbnail : Image
             in Guid riid, 
             out IShellItem ppv);
 
+        [SupportedOSPlatform("windows")]
         [LibraryImport("gdi32.dll", EntryPoint = "DeleteObject")]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static partial bool DeleteObject(nint hObject);
@@ -106,6 +109,7 @@ public partial class FileThumbnail : Image
         }
     }
 
+    [SupportedOSPlatform("windows")]
     [GeneratedComInterface]
     [Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE")]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -114,6 +118,7 @@ public partial class FileThumbnail : Image
 
     }
 
+    [SupportedOSPlatform("windows")]
     [GeneratedComInterface]
     [Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b")]
     [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]

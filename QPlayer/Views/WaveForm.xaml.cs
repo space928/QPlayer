@@ -156,7 +156,7 @@ public partial class WaveForm : UserControl, INotifyPropertyChanged
         {
             case nameof(vm.WaveFormRenderer.ViewStart):
             case nameof(vm.WaveFormRenderer.ViewEnd):
-            case nameof(vm.WaveFormRenderer.WaveFormDrawing):
+            case nameof(vm.WaveFormRenderer.FileName):
                 vm.OnPropertyChanged(playbackMarkerPos_ChangedArgs);
                 vm.UpdateTimePositions();
                 break;
@@ -249,6 +249,11 @@ public partial class WaveForm : UserControl, INotifyPropertyChanged
             y = nPos.y - mouseStartPos.y
         };
 
+        PanZoom(delta);
+    }
+
+    private void PanZoom(POINT delta)
+    {
         if (WaveFormRenderer == null)
             return;
 
@@ -259,7 +264,7 @@ public partial class WaveForm : UserControl, INotifyPropertyChanged
         {
             // Prevent the user from zooming in too far...
             viewDelta = TimeSpan.FromSeconds(0.05);
-            delta.y = Math.Max(delta.y, 0); 
+            delta.y = Math.Max(delta.y, 0);
         }
         var width = Math.Max(RenderSize.Width, 10);
         var zoom = delta.y * zoomSpeed / width;
@@ -284,6 +289,17 @@ public partial class WaveForm : UserControl, INotifyPropertyChanged
         //scue.Preload(t);
         scue.Go();
         scue.PlaybackTime = t - scue.StartTime;
+    }
+
+    private void Graph_MouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (!Enabled)
+            return;
+
+        if (Keyboard.Modifiers == ModifierKeys.Control)
+            PanZoom(new(0, e.Delta));
+        else if (Keyboard.Modifiers == ModifierKeys.Shift)
+            PanZoom(new(e.Delta, 0));
     }
 
     private void NavBar_Loaded(object sender, RoutedEventArgs e)
@@ -338,8 +354,7 @@ public partial class WaveForm : UserControl, INotifyPropertyChanged
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(WaveFormVisible)));
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(InvWaveFormVisible)));
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Enabled)));
-            if (WaveFormRenderer != null)
-                WaveFormRenderer.Size = (Graph.ActualWidth, Graph.ActualHeight);
+            WaveFormRenderer?.Size = (Graph.ActualWidth, Graph.ActualHeight);
         };
         window.Closed += (s, e) =>
         {

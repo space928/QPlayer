@@ -1,4 +1,5 @@
 ﻿using QPlayer.Models;
+using QPlayer.Utilities;
 using QPlayer.ViewModels;
 using QPlayer.Views;
 using System;
@@ -212,14 +213,17 @@ public partial class MainWindow : Window
             CueListScrollViewer.ScrollToHorizontalOffset(CueListScrollViewer.ContentHorizontalOffset + delta.X);
         };
 
-        if (CueListControl.ItemsSource is INotifyCollectionChanged notifyCollection)
+        if (CueListControl?.ItemsSource is INotifyCollectionChanged notifyCollection)
             notifyCollection.CollectionChanged += VisualCuesCollectionChanged;
     }
 
     private void VisualCuesCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
-        int count = CueListControl.Items.Count;
-        var generator = CueListControl.ItemContainerGenerator;
+        var ic = CueListControl;
+        if (ic == null)
+            return;
+        int count = ic.Items.Count;
+        var generator = ic.ItemContainerGenerator;
         if (e.OldStartingIndex == -1 && e.NewStartingIndex == -1)
         {
             for (int i = 0; i < count; i++)
@@ -324,17 +328,11 @@ public partial class MainWindow : Window
             CueViewModel[] dataCues = (CueViewModel[])e.Data.GetData("Cues"); // The items being drag/dropped
 
             if (e.Effects.HasFlag(DragDropEffects.Copy))
-            {
                 vm.DuplicateCues(dataCues, dstPos);
-            }
             else if (e.Effects.HasFlag(DragDropEffects.Move))
-            {
                 vm.MoveCues(dataCues, dstPos);
-            }
             else if (e.Effects.HasFlag(DragDropEffects.Link))
-            {
                 vm.GroupCues(dataCues, vm.Cues[dstPos]);
-            }
 
             vm.DraggingCues.Clear();
         }
@@ -342,14 +340,31 @@ public partial class MainWindow : Window
         {
             if (e.Data.GetData(DataFormats.FileDrop, true) is string[] files)
             {
-                foreach (var file in files)
-                    CreateCueForFile(file, vm, ref dstPos);
+                var targetPos = dstPos;
+
+                UndoManager.BeginGroupRecording();
+                int added = 0;
+                try
+                {
+                    using var cues = new TemporaryList<CueViewModel>();
+                    foreach (var file in files)
+                        cues.AddRange(CreateCueForFile(file, vm, ref dstPos));
+                    added = cues.Count;
+                    vm.MultiSelect(cues);
+
+                    if (e.Effects.HasFlag(DragDropEffects.Link) && dropTargetVm != null)
+                        vm.GroupCues(cues, dropTargetVm);
+                } 
+                finally
+                {
+                    UndoManager.EndGroupRecording($"Dropped {added} cues");
+                }
             }
         }
         e.Handled = true;
     }
 
-    private static void CreateCueForFile(string file, MainViewModel vm, ref CuePosition dstPos)
+    private static CueViewModel[] CreateCueForFile(string file, MainViewModel vm, ref CuePosition dstPos)
     {
         switch (System.IO.Path.GetExtension(file).ToLowerInvariant())
         {
@@ -361,14 +376,15 @@ public partial class MainWindow : Window
             case ".ogg":
             case ".wma":
                 {
-                    if (vm.CreateCue(nameof(SoundCue)) is not SoundCueViewModel cue)
+                    if (vm.CreateCue(nameof(SoundCue), dstPos, select: false) is not SoundCueViewModel cue)
                         break;
                     cue.Path = file;
                     cue.Name = System.IO.Path.GetFileNameWithoutExtension(file);
-                    vm.MoveCue(cue, dstPos);
+                    //vm.MoveCue(cue, dstPos);
                     dstPos += 1;
+
+                    return [cue];
                 }
-                break;
             //*.mp4;*.mkv;*.avi;*.webm;*.flv;*.wmv;*.mov;*.png;*.jpg;*.jpeg;*.bmp;*.exr;*.hdr;*.webp
             case ".mp4":
             case ".mkv":
@@ -385,36 +401,39 @@ public partial class MainWindow : Window
             case ".hdr":
             case ".webp":
                 {
-                    var media = vm.CreateCue("VideoCue", afterLast: true) as IMediaCue;
-                    media ??= vm.CreateCue("PyVideoCue", afterLast: true) as IMediaCue;
+                    var media = vm.CreateCue("VideoCue", dstPos, select: false) as IMediaCue;
+                    media ??= vm.CreateCue("PyVideoCue", dstPos, select: false) as IMediaCue;
                     if (media == null || media is not CueViewModel cue)
                         break;
                     media.Path = file;
                     cue.Name = System.IO.Path.GetFileNameWithoutExtension(file);
-                    vm.MoveCue(cue, dstPos);
+                    //vm.MoveCue(cue, dstPos);
                     dstPos += 1;
+                    return [cue];
                 }
-                break;
             case ".qproj":
                 {
                     vm.OpenSpecificProjectExecute(file);
-                    break;
+                    return [];
                 }
             default:
                 if (Directory.Exists(file))
                 {
-                    if (vm.CreateCue(nameof(GroupCue), afterLast: true) is not GroupCueViewModel group)
+                    if (vm.CreateCue(nameof(GroupCue), dstPos, select: false) is not GroupCueViewModel group)
                         break;
                     group.Name = System.IO.Path.GetFileNameWithoutExtension(file);
-                    vm.MoveCue(group, dstPos);
+                    //vm.MoveCue(group, dstPos);
                     dstPos += 1;
 
                     var subPos = group.Cues.CreateCuePosition(0);
+                    using var cues = new TemporaryList<CueViewModel>();
                     foreach (var subpath in Directory.EnumerateFileSystemEntries(file))
-                        CreateCueForFile(subpath, vm, ref subPos);
+                        cues.AddRange(CreateCueForFile(subpath, vm, ref subPos));
+                    return [group, ..cues];
                 }
                 break;
         }
+        return [];
     }
 
     private void CueList_Drop(object sender, DragEventArgs e)

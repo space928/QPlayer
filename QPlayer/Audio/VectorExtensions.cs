@@ -1,4 +1,5 @@
-﻿using System;
+﻿using QPlayer.Models;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
@@ -908,6 +909,210 @@ internal static class VectorExtensions
             t = -2 * t3 + 3 * t2;
             float frac = startGain - t * (endGain + startGain); src[i] *= frac;
             src[i + 1] *= frac;
+        }
+    }
+
+    public static void ComputePeakRMSMono(ReadOnlySpan<float> buffer, out float max, out float rms)
+    {
+        ref var buffRef = ref MemoryMarshal.GetReference(buffer);
+        float maxSample = 0;
+        float rmsSample = 0;
+        nuint i = 0;
+        if (Avx2.IsSupported && Fma.IsSupported)
+        {
+            var maxVec = Vector256<float>.Zero;
+            var rmsVec = Vector256<float>.Zero;
+            for (; i < (nuint)(buffer.Length - (Vector256<float>.Count * 2 - 1)); i += (nuint)Vector256<float>.Count * 2)
+            {
+                /*
+                 * We need to compute the sum and max of each sample.
+                 * We do a bunch of shuffles and permutes to line up 
+                 * each sample within the vector so we can add/max 
+                 * vertically in as few steps as possible.
+                 * Note that we choose to use a vertical add as opposed to a horizontal add
+                 * and prefer shuffle to permute when possible for increased uop throughput.
+                 * 
+                 *  p0 = [1,2,3,4,5,6,7,8] [LLLLLLLL]
+                 *  p1 = shuf [3,4,.,.,7,8,.,.]   imm = [2 + 3 << 2]
+                 *  p2 = vec + p1 => [13,24,..,..,57,68,..,..]
+                 *  p3 = shuf [24,..,..,..,68,..,..,..,..]
+                 *  p4 = p2 + p3
+                 *  s  = p4.Lower[0] + p4.Upper[0]
+                 * 
+                 *  p0 = [1,2,3,4,5,6,7,8] [LLLLLLLL]
+                 *  p1 = perm [5,6,7,8,x,x,x,x]
+                 *  p2 = vec + p1 => [15,26,37,48,..,..,..,..]
+                 *  p3 = shuf [37,48,..,..,..,..,..,..,..]   imm = [2 + 3 << 2]
+                 *  p4 = p2 + p3
+                 *  L = p4[0]; R = p4[1]
+                 */
+                var vecA = Vector256.LoadUnsafe(ref buffRef, i);
+                var vecB = Vector256.LoadUnsafe(ref buffRef, i + (nuint)Vector256<float>.Count);
+
+                maxVec = Avx.Max(maxVec, Avx.Max(Vector256.Abs(vecA), Vector256.Abs(vecB)));
+                //rmsVec += vecA * vecA + vecB * vecB;
+                rmsVec = Fma.MultiplyAdd(vecA, vecA, Fma.MultiplyAdd(vecB, vecB, rmsVec));
+            }
+
+            // Reduce the accumulated vectors
+            // Max the upper and lower 128 bits
+            var maxReduc = Sse.Max(maxVec.GetLower(), maxVec.GetUpper());
+            // Max the upper and lower 64 bits
+            maxReduc = Sse.Max(maxReduc, Sse2.Shuffle(maxReduc.AsInt32(), (byte)(2 + (3 << 2))).AsSingle());
+            maxSample = MathF.Max(maxReduc[0], maxReduc[1]);
+
+            // Sum the upper and lower 128 bits
+            var rmsReduc = rmsVec.GetLower() + rmsVec.GetUpper();
+            // Sum the upper and lower 64 bits
+            rmsReduc += Sse2.Shuffle(rmsReduc.AsInt32(), (byte)(2 + (3 << 2))).AsSingle();
+            rmsSample = rmsReduc[0] + rmsReduc[1];
+        }
+
+        for (; i < (nuint)buffer.Length; i++)
+        {
+            var s = Unsafe.Add(ref buffRef, i);
+            s = MathF.Abs(s);
+            maxSample = MathF.Max(s, maxSample);
+            rmsSample += s * s;
+        }
+
+        rmsSample = MathF.Sqrt(rmsSample / i);
+
+        max = maxSample;
+        rms = rmsSample;
+    }
+
+    public static void ComputePeakRMSStereo(ReadOnlySpan<float> buffer, out Vector64<float> max, out Vector64<float> rms)
+    {
+        ref var buffRef = ref MemoryMarshal.GetReference(buffer);
+        var maxSample = Vector128<float>.Zero;
+        var rmsSample = Vector128<float>.Zero;
+        nuint i = 0;
+        nuint maxElem = (nuint)Math.Max(0, buffer.Length - Vector256<float>.Count * 2 - 1);
+        if (Avx2.IsSupported && Fma.IsSupported)
+        {
+            var rmsVec = Vector256<float>.Zero;
+            var maxVec = Vector256<float>.Zero;
+            for (; i < maxElem; i += (nuint)Vector256<float>.Count * 2)
+            {
+                /*
+                 * We need to compute the sum and max of each left and right sample.
+                 * These samples are interleaved LRLR... we do a bunch of shuffles and permutes
+                 * to line up each sample within the vector so we can add/max vertically in as
+                 * few steps as possible.
+                 * Note that we choose to use a vertical add as opposed to a horizontal add
+                 * and prefer shuffle to permute when possible for increased uop throughput.
+                 * 
+                 *  p0 = [1,2,3,4,5,6,7,8] [LRLRLRLRLR]
+                 *  p1 = [9,10,11,12,13,14,15,16] [LRLRLRLRLR]
+                 *  
+                 *  p2 = max(accum, max(abs(p0), abs(p1)))
+                 *  p3 = accum + p0*p0 + p1*p1
+                 *  
+                 *  Reduction step:
+                 *  p0 = accum = [1,2,3,4,5,6,7,8]
+                 *  p1 = perm p0 [5,6,7,8,x,x,x,x]
+                 *  p2 = p0 + p1 => [15,26,37,48,..,..,..,..]
+                 *  p3 = shuf [37,48,..,..,..,..,..,..,..]   imm = [2 + 3 << 2]
+                 *  p4 = p2 + p3
+                 *  L = p4[0]; R = p4[1]
+                 */
+                var vecA = Vector256.LoadUnsafe(ref buffRef, i);
+                var vecB = Vector256.LoadUnsafe(ref buffRef, i + (nuint)Vector256<float>.Count);
+
+                maxVec = Avx.Max(maxVec, Avx.Max(Vector256.Abs(vecA), Vector256.Abs(vecB)));
+                //rmsVec += vecA * vecA + vecB * vecB;
+                rmsVec = Fma.MultiplyAdd(vecA, vecA, Fma.MultiplyAdd(vecB, vecB, rmsVec));
+            }
+            // Max the upper and lower 128 bits
+            maxSample = Sse.Max(maxVec.GetLower(), maxVec.GetUpper());
+            // Max the upper and lower 64 bits
+            maxSample = Sse.Max(maxSample, Sse2.Shuffle(maxSample.AsInt32(), (byte)(2 + (3 << 2))).AsSingle());
+
+            // Sum the upper and lower 128 bits
+            rmsSample = rmsVec.GetLower() + rmsVec.GetUpper();
+            // Sum the upper and lower 64 bits
+            rmsSample += Sse2.Shuffle(rmsSample.AsInt32(), (byte)(2 + (3 << 2))).AsSingle();
+        }
+
+        for (; i < (nuint)buffer.Length; i += 2)
+        {
+            var s = Vector64.LoadUnsafe(ref buffRef, i).ToVector128Unsafe();
+            s = Vector128.Abs(s);
+            maxSample = Vector128.Max(s, maxSample);
+            rmsSample += s * s;
+        }
+
+        var samplesRecip = Vector128.Create(1f / i);
+        rmsSample = Sse.Sqrt(Sse.Multiply(rmsSample, samplesRecip));
+
+        max = maxSample.GetLower();
+        rms = rmsSample.GetLower();
+    }
+
+    public static void ReducePeakRMSStereo(ReadOnlySpan<PeakFile.SampleStereo> lastPyramid, Span<PeakFile.SampleStereo> pyramid)
+    {
+        ref var srcRef = ref MemoryMarshal.GetReference(lastPyramid);
+        ref var srcRefRaw = ref Unsafe.As<PeakFile.SampleStereo, ulong>(ref srcRef);
+        ref var dstRef = ref MemoryMarshal.GetReference(pyramid);
+        ref var dstRefRaw = ref Unsafe.As<PeakFile.SampleStereo, ulong>(ref dstRef);
+        nuint i = 0;
+        nuint maxElem = (nuint)Math.Max(0, lastPyramid.Length - Vector256<float>.Count + 1);
+        if (Avx2.IsSupported && Fma.IsSupported)
+        {
+            var permImm = Vector256.Create(0, 4, 2, 6, 1, 5, 3, 7);
+            var half = Vector256.Create(0.5f);
+
+            for (; i < maxElem; i += (nuint)Vector256<float>.Count)
+            {
+                // The vector has stereo pairs in the form [0, 1, 2, 3, 4, 5, 6, 7], where odd inds are max and even are rms
+                // we want to extract    [0, 4] [2, 6]      [1, 5], [3, 7] using a permute
+                // we do the same to get [8, 12] [10, 14]   [9, 13] [11, 15]
+                // now we shuffle to get [0, 4] [8, 12]     [1, 5] [9, 13]
+                //                       [2, 6] [10, 14]    [3, 7] [11, 15]
+                // then we extract four vec256 of floats from this (one for each corner above)
+                // we then max([0, 4, 8, 12], [2, 6, 10, 14]) and [1, 5, 9, 13] + [3, 7, 11, 15]
+                var vecA = Vector256.LoadUnsafe(ref srcRefRaw, i).AsSingle(); // [ml, mr, rl, rr] x4
+                vecA = Avx2.PermuteVar8x32(vecA, permImm);
+                var vecB = Vector256.LoadUnsafe(ref srcRefRaw, i + (nuint)Vector256<ulong>.Count).AsSingle();
+                vecB = Avx2.PermuteVar8x32(vecB, permImm);
+                var vecC = Avx.Shuffle(vecA.AsDouble(), vecB.AsDouble(), 0);
+                var vecD = Avx.Shuffle(vecA.AsDouble(), vecB.AsDouble(), 255);
+
+                var maxAInt = vecC.GetLower().AsUInt16();
+                var maxBInt = vecD.GetLower().AsUInt16();
+                var rmsAInt = vecC.GetUpper().AsUInt16();
+                var rmsBInt = vecD.GetUpper().AsUInt16();
+
+                //var maxA = Avx.ConvertToVector256Single(Avx2.ConvertToVector256Int32(maxAInt)) * factorVec;
+                //var maxB = Avx.ConvertToVector256Single(Avx2.ConvertToVector256Int32(maxBInt)) * factorVec;
+                var rmsA = Avx.ConvertToVector256Single(Avx2.ConvertToVector256Int32(rmsAInt));
+                var rmsB = Avx.ConvertToVector256Single(Avx2.ConvertToVector256Int32(rmsBInt));
+
+                var max = Sse41.Max(maxAInt, maxBInt);
+                var rms = Avx.Sqrt(Fma.MultiplyAdd(rmsA, rmsA, rmsB * rmsB) * half);
+
+                //var peakShort = Vector256.Create(max); // [ml, mr, ml, mr,...] [1, 2, 3, 4, 1, 2, 3, 4]
+                var rmsInt = Avx.ConvertToVector256Int32(rms).AsUInt32();
+                var rmsShort = Vector256.Narrow(rmsInt, rmsInt); // [rl, rr, rl, rr, ...] [5, 6, 7, 8, 5, 6, 7, 8]
+                var peakRms = Vector256.Create(max, rmsShort.GetLower()); // [1, 2, 3, 4, 5, 6, 7, 8]
+
+                //var packedRes = Avx.Shuffle(peakRms.AsSingle(), peakRms.AsSingle(), 0b01_01_00_00).AsUInt64(); // []
+                var packedRes = Vector256.ShuffleNative(peakRms.AsSingle(), Vector256.Create(0, 4, 1, 5, 2, 6, 3, 7)).AsUInt64();
+                Vector256.StoreUnsafe(packedRes, ref dstRefRaw, i >> 1);
+            }
+        }
+
+        var len = (nuint)(lastPyramid.Length & ~1); // truncate odd samples
+        for (; i < len; i += 2)
+        {
+            var a = Unsafe.Add(ref srcRef, i);
+            var b = Unsafe.Add(ref srcRef, i + 1);
+            var peakL = Math.Max(a.peakL, b.peakL);
+            var peakR = Math.Max(a.peakR, b.peakR);
+            float rmsL = MathF.Sqrt((a.rmsL * a.rmsL + b.rmsL * b.rmsL) * 0.5f);
+            float rmsR = MathF.Sqrt((a.rmsR * a.rmsR + b.rmsR * b.rmsR) * 0.5f);
+            Unsafe.Add(ref dstRef, i >> 1) = new(peakL, peakR, (ushort)rmsL, (ushort)rmsR);
         }
     }
 }

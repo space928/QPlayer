@@ -23,12 +23,14 @@ public partial class MainViewModel
     /// <returns>The cue which was just removed, or null if it wasn't found.</returns>
     public CueViewModel? DeleteCue(CuePosition pos, bool refreshSelection = true, bool recordUndo = true)
     {
+        UndoManager.SuppressRecording();
         if (CueList.Delete(pos) is not CueViewModel cue)
             return null;
         if (refreshSelection)
             RefreshSelection();
 
         cue.FreeResources();
+        UndoManager.UnSuppressRecording();
 
         if (recordUndo)
             UndoManager.RegisterAction($"Deleted cue '{cue.Name}' ({cue.FullQID})",
@@ -175,8 +177,10 @@ public partial class MainViewModel
     /// <param name="recordUndo">Whether an undo item should be recorded.</param>
     public void InsertCue(CuePosition pos, CueViewModel cue, bool select = false, bool recordUndo = true)
     {
+        UndoManager.SuppressRecording();
         cue.InitResources();
         CueList.Insert(pos, cue);
+        UndoManager.UnSuppressRecording();
         if (recordUndo)
             UndoManager.RegisterAction($"Inserted cue '{cue.Name}' ({cue.FullQID})",
                 () => DeleteCue(pos, select, false),
@@ -632,6 +636,25 @@ public partial class MainViewModel
     }
 
     /// <summary>
+    /// Creates a new cue from the given cue model and inserts it into the cue stack at the selected position.
+    /// </summary>
+    /// <param name="model">The model from which to create the cue.</param>
+    /// <param name="beforeCurrent">Whether the new cue should be inserted before the selected cue.</param>
+    /// <param name="afterLast">Whether the new cue should be inserted at the end of the cue stack.</param>
+    /// <param name="select">Whether the new cue should be selected.</param>
+    /// <returns>The view model instance of the newly created cue.</returns>
+    public CueViewModel? CreateCue(Cue model, bool beforeCurrent = false, bool afterLast = false, bool select = true)
+    {
+        var pos = SelectedCuePos + 1;
+        if (beforeCurrent)
+            pos--;
+        if (afterLast)
+            pos = CueList.CreateCuePosition(cues.Count);
+
+        return CreateCue(model, pos, select);
+    }
+
+    /// <summary>
     /// Creates a new cue of the given type and inserts it into the cue stack at the given position.
     /// </summary>
     /// <param name="type">The type of cue to create.</param>
@@ -656,6 +679,37 @@ public partial class MainViewModel
         {
             string action = src == null ? $"Created {cue.TypeDisplayName}" : $"Duplicated '{cue.Name}'";
             UndoManager.RegisterAction($"{action} ({cue.FullQID})",
+                () => DeleteCue(pos, select, false),
+                () => InsertCue(pos, cue, select, false));
+        }
+
+        return cue;
+    }
+
+    /// <summary>
+    /// Creates a new cue from the given cue model and inserts it into the cue stack at the given position.
+    /// </summary>
+    /// <param name="model">The model from which to create the cue.</param>
+    /// <param name="pos">The index in the cue stac to insert the cue</param>
+    /// <param name="select">Whether the newly created cue should be selected.</param>
+    /// <param name="recordUndo">Whether an undo item should be recorded.</param>
+    /// <returns>The view model instance of the newly created cue.</returns>
+    public CueViewModel? CreateCue(Cue model, CuePosition pos, bool select = true, bool recordUndo = true)
+    {
+        pos = cues.ClampCuePos(pos, true);
+
+        UndoManager.SuppressRecording();
+        var qid = ChooseQID(pos - 1);
+        var cue = CueFactory.CreateViewModelForCue(model, this);
+        UndoManager.UnSuppressRecording();
+        if (cue == null)
+            return null;
+
+        InsertCue(pos, cue, select, false);
+
+        if (recordUndo)
+        {
+            UndoManager.RegisterAction($"Created {cue.TypeDisplayName} ({cue.FullQID})",
                 () => DeleteCue(pos, select, false),
                 () => InsertCue(pos, cue, select, false));
         }

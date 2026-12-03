@@ -221,6 +221,7 @@ public class CueList : BindableViewModel<List<Cue>>, IReadOnlyList<CueViewModel>
             return false;
 
         var list = GetList(pos);
+        NotifyCueDictDelete([cue]);
         var res = list.DeleteInternal(pos.index);
 
         if (res != null)
@@ -281,6 +282,8 @@ public class CueList : BindableViewModel<List<Cue>>, IReadOnlyList<CueViewModel>
 
             positions = cuesList;
         }
+
+        NotifyCueDictDelete(GetCues(positions));
 
         foreach (var pos in positions.FastReverse())
         {
@@ -401,7 +404,7 @@ public class CueList : BindableViewModel<List<Cue>>, IReadOnlyList<CueViewModel>
             {
                 if (positionsSet.Contains(cand))
                     positions[i++] = cand;
-                if (i == positions.Length) 
+                if (i == positions.Length)
                     break;
             }
             for (; i < positions.Length; i++)
@@ -580,6 +583,19 @@ public class CueList : BindableViewModel<List<Cue>>, IReadOnlyList<CueViewModel>
         while (list != null)
         {
             list.visualList?.NotifyVisualDelete(cues, positions);
+
+            list = list.ParentList;
+            if (list?.ownerGroup is GroupCueViewModel group && group.IsCollapsed)
+                break;
+        }
+    }
+
+    private void NotifyCueDictDelete(IEnumerable<CueViewModel> cues)
+    {
+        var list = this;
+        while (list != null)
+        {
+            list.visualList?.NotifyCueDictDelete(cues);
 
             list = list.ParentList;
             if (list?.ownerGroup is GroupCueViewModel group && group.IsCollapsed)
@@ -873,6 +889,21 @@ public class CueList : BindableViewModel<List<Cue>>, IReadOnlyList<CueViewModel>
     }
 
     /// <summary>
+    /// Enumerates the valid cue instances at the given positions.
+    /// </summary>
+    /// <param name="positions"></param>
+    /// <returns></returns>
+    internal IEnumerable<CueViewModel> GetCues(IEnumerable<CuePosition> positions)
+    {
+        foreach (var pos in positions)
+        {
+            var list = GetList(pos);
+            if (pos.index >= 0 && pos.index < list.Count)
+                yield return list[pos.index];
+        }
+    }
+
+    /// <summary>
     /// Recursively enumerates all root cues and sub cues in this cue list in depth-first order.
     /// </summary>
     /// <returns>An iterator which enumerates each cue in order.</returns>
@@ -1134,6 +1165,7 @@ public class VisualCueList : IReadOnlyList<CueViewModel>, INotifyCollectionChang
     private readonly CueList cues;
     private readonly List<CueViewModel> visualCues = [];
     private readonly MultiDict<string, CueViewModel> cuesDict = [];
+    private readonly Dictionary<CueViewModel, int> visualIndexCache = [];
 
     public int Count => visualCues.Count;
     public int TotalCount => cues.TotalCount;
@@ -1210,7 +1242,9 @@ public class VisualCueList : IReadOnlyList<CueViewModel>, INotifyCollectionChang
     /// <returns></returns>
     public int FindVisualIndex(CueViewModel cue)
     {
-        return visualCues.IndexOf(cue);
+        if (visualIndexCache.TryGetValue(cue, out var ind))
+            return ind;
+        return -1;
     }
 
     /// <summary>
@@ -1230,20 +1264,6 @@ public class VisualCueList : IReadOnlyList<CueViewModel>, INotifyCollectionChang
         }
         return FindVisualIndex(this[pos]);
     }
-
-    /*/// <inheritdoc cref="FindVisualIndex(CueViewModel)"/>
-    public int FindVisualIndex(CuePosition pos)
-    {
-        var cue = cues[pos];
-        return FindVisualIndex(cue);
-    }
-
-    /// <inheritdoc cref="FindVisualIndex(CuePosition)"/>
-    public bool FindVisualIndex(CuePosition pos, out int visualIndex)
-    {
-        visualIndex = FindVisualIndex(pos);
-        return visualIndex != -1;
-    }*/
 
     /// <inheritdoc cref="FindVisualIndex(CueViewModel)"/>
     public bool FindVisualIndex(CueViewModel cue, out int visualIndex)
@@ -1326,17 +1346,70 @@ public class VisualCueList : IReadOnlyList<CueViewModel>, INotifyCollectionChang
         var lastVisPos = -2;
         var lastPos = default(CuePosition);
         using var _ = UndoManager.ScopedSuppress();
-        int firstVisInd = -1;
+        int firstVisInd = int.MaxValue;
+        int lastInsertedCount = 0;
+        int visPosCacheUpdate = int.MaxValue; // The starting index from which the visual position index cache needs updating
 
-        foreach (var (cue, pos) in cues.FastZip(positions))
+        using var newCues = cues.FastZip(positions).GetEnumerator();
+        if (newCues.MoveNext())
+        {
+            var (nextCue, nextPos) = newCues.Current;
+            int visPos = 0;
+            foreach (var (cue, pos) in this.cues.EnumerateVisiblePositions())
+            {
+                // Was the cue newly added
+                if (cue == nextCue)
+                {
+                    // Check continuigity
+                    if (lastVisPos != -2 && visPos - lastInsertedCount != lastVisPos)
+                        isContiguous = false;
+                    lastVisPos = visPos;
+                    lastPos = pos;
+
+                    AddCueToDict(cue);
+
+                    // Update the visual list
+                    firstVisInd = Math.Min(firstVisInd, visPos);
+                    visPosCacheUpdate = Math.Min(visPosCacheUpdate, visPos);
+                    addedCues.Add(cue);
+                    visualCues.Insert(visPos, cue); // The visual list must be updated as we go, else we can't corrrectly compute the visual position
+
+                    lastInsertedCount = 1;
+                    if (cue is GroupCueViewModel group)
+                        lastInsertedCount += InsertGroupCueContents(visPos + 1, group);
+
+                    // Look for the next cue
+                    if (!newCues.MoveNext())
+                        break;
+                    (nextCue, nextPos) = newCues.Current;
+                }
+                visPos++;
+            }
+        }
+
+        /*foreach (var (cue, pos) in cues.FastZip(positions))
         {
             var posClamp = ClampCuePos(pos, true);
+
             // Compute visPos
-            int visPos = ComputeNewVisPos(posClamp, lastVisPos, lastPos);
+            int visPos;
+            if (lastVisPos >= 0
+                && pos.group == lastPos.group
+                && posClamp.index == lastPos.index + 1)
+            {
+                // Contiguous cues shortcut
+                visPos = lastVisPos + lastInsertedCount;
+            }
+            else
+            {
+                UpdateVisualPosCache(visPosCacheUpdate);
+                visPos = ComputeNewVisPos(posClamp);
+                visPosCacheUpdate = visPos;
+            }
             if (visPos == -1)
                 continue;
 
-            if (lastVisPos != -2 && visPos - 1 != lastVisPos)
+            if (lastVisPos != -2 && visPos - lastInsertedCount != lastVisPos)
                 isContiguous = false;
             lastVisPos = visPos;
             lastPos = posClamp;
@@ -1344,17 +1417,20 @@ public class VisualCueList : IReadOnlyList<CueViewModel>, INotifyCollectionChang
             AddCueToDict(cue);
 
             // Update the visual list
-            if (firstVisInd < 0)
-                firstVisInd = visPos;
+            firstVisInd = Math.Min(firstVisInd, visPos);
+            visPosCacheUpdate = Math.Min(visPosCacheUpdate, visPos);
             addedCues.Add(cue);
             visualCues.Insert(visPos, cue); // The visual list must be updated as we go, else we can't corrrectly compute the visual position
 
+            lastInsertedCount = 1;
             if (cue is GroupCueViewModel group)
-                InsertGroupCueContents(visPos + 1, group);
-        }
+                lastInsertedCount += InsertGroupCueContents(visPos + 1, group);
+        }*/
 
         if (addedCues.Count > 0)
         {
+            UpdateVisualIndexCache(visPosCacheUpdate);
+
             // Update the visual list
             if (isContiguous)
             {
@@ -1367,17 +1443,18 @@ public class VisualCueList : IReadOnlyList<CueViewModel>, INotifyCollectionChang
             }
         }
 
-        void InsertGroupCueContents(int visualIndex, GroupCueViewModel group)
+        int InsertGroupCueContents(int visualIndex, GroupCueViewModel group)
         {
             group.Cues.inMainList = true;
             group.OnCollapse += OnVisualGroupCollapsed;
             if (group.IsCollapsed)
             {
                 AddCuesToDict(group.Cues.EnumerateAll());
-                return;
+                return 0;
             }
 
             var visible = group.Cues.EnumerateVisiblePositions();
+            int inserted = 0;
             foreach (var (cue, pos) in visible)
             {
                 if (cue is GroupCueViewModel subgroup)
@@ -1394,12 +1471,15 @@ public class VisualCueList : IReadOnlyList<CueViewModel>, INotifyCollectionChang
                 addedCues.Add(cue);
 
                 AddCueToDict(cue);
+                inserted++;
             }
+            return inserted;
         }
     }
 
     /// <summary>
     /// Updates the visual list and cue dictionary with newly deleted items.
+    /// <see cref="NotifyCueDictDelete(IEnumerable{CueViewModel})"/> must be called before this method.
     /// </summary>
     /// <param name="cues">The cues to delete from the visual list. Subcues are automatically removed as well.</param>
     /// <param name="positions">The positions of the cues to remove. These positions are all expected to belong to a single group.</param>
@@ -1412,7 +1492,7 @@ public class VisualCueList : IReadOnlyList<CueViewModel>, INotifyCollectionChang
         var lastVisPos = -2;
         foreach (var (cue, pos) in cues.FastZip(positions).FastReverse())
         {
-            RemoveCueFromDict(cue);
+            //RemoveCueFromDict(cue);
             if (cue is GroupCueViewModel group)
                 RemoveGroupCueContents(group);
 
@@ -1422,15 +1502,21 @@ public class VisualCueList : IReadOnlyList<CueViewModel>, INotifyCollectionChang
         if (visPosesRev.Count > 0)
         {
             // Update the visual list
+            var minPos = visPosesRev[^1];
+            foreach (var removed in removedVisualsRev)
+                visualIndexCache.Remove(removed);
+
             if (isContiguous)
             {
-                visualCues.RemoveRange(visPosesRev[^1], visPosesRev.Count);
+                visualCues.RemoveRange(minPos, visPosesRev.Count);
+                UpdateVisualIndexCache(minPos);
                 OnCollectionChanged(NotifyCollectionChangedAction.Remove, removedVisualsRev.FastReverse(), visPosesRev[^1]);
             }
             else
             {
                 foreach (var pos in visPosesRev)
                     visualCues.RemoveAt(pos);
+                UpdateVisualIndexCache(minPos);
 
                 OnCollectionChanged();
             }
@@ -1472,6 +1558,23 @@ public class VisualCueList : IReadOnlyList<CueViewModel>, INotifyCollectionChang
                 lastVisPos = visPos;
             }
         }
+    }
+
+    /// <summary>
+    /// Removes cues from the QID->Cue dictionary. Must be called before the cues are actually removed from the <see cref="CueList"/>.
+    /// </summary>
+    /// <param name="cues"></param>
+    internal void NotifyCueDictDelete(IEnumerable<CueViewModel> cues)
+    {
+        RemoveCuesFromDict(cues);
+    }
+
+    private void UpdateVisualIndexCache(int startInd = 0)
+    {
+        var _cues = visualCues;
+        var _cache = visualIndexCache;
+        for (int i = startInd; i < _cues.Count; i++)
+            _cache[_cues[i]] = i;
     }
 
     #region Enumerators
@@ -1654,23 +1757,17 @@ public class VisualCueList : IReadOnlyList<CueViewModel>, INotifyCollectionChang
     /// <returns></returns>
     private int FindVisPosContiguous(CueViewModel cue, int lastVisPos, bool reverse)
     {
-        if (lastVisPos < 0 || lastVisPos >= visualCues.Count)
-            return FindVisualIndex(cue);
-
-        int res;
-        if (!reverse)
-        {
-            res = visualCues.IndexOf(cue, lastVisPos);
-            if (res == -1)
-                res = visualCues.IndexOf(cue, 0, lastVisPos);
-        }
+        int cand = lastVisPos;
+        if (reverse)
+            cand--;
         else
-        {
-            res = visualCues.LastIndexOf(cue, lastVisPos);
-            if (res == -1)
-                res = visualCues.LastIndexOf(cue, visualCues.Count - 1, visualCues.Count - lastVisPos);
-        }
-        return res;
+            cand++;
+
+        if (cand >= 0 && cand < visualCues.Count
+            && visualCues[cand] == cue)
+            return cand;
+
+        return FindVisualIndex(cue);
     }
 
     /// <summary>
@@ -1680,17 +1777,12 @@ public class VisualCueList : IReadOnlyList<CueViewModel>, INotifyCollectionChang
     /// <param name="lastVisPos"></param>
     /// <param name="lastPos"></param>
     /// <returns></returns>
-    private int ComputeNewVisPos(CuePosition pos, int lastVisPos, CuePosition lastPos)
+    private int ComputeNewVisPos(CuePosition pos)
     {
         int visPos = -1;
 
         if (pos.index < 0)
             return visPos;
-
-        // Contiguous cues shortcut
-        if (lastVisPos >= 0
-            && pos.group == lastPos.group && lastPos.index == pos.index - 1)
-            return lastVisPos + 1;
 
         // Early out for positions in collapsed groups
         {
@@ -1703,61 +1795,12 @@ public class VisualCueList : IReadOnlyList<CueViewModel>, INotifyCollectionChang
             }
         }
 
-        var list = (pos.group?.Cues) ?? cues;
-        if (list.Count > 1 && pos.index < list.Count - 1) // TODO: This -1 here is only correct if only 1 cue has been added to the list.
-        {
-            // Search the visual list for the matching position
-            int localPos = 0;
-            for (int i = 0; i < visualCues.Count; i++)
-            {
-                var visCue = visualCues[i];
-                if (visCue.Parent != pos.group)
-                {
-                    // Skip any cues which don't belong to the group we're searching for.
-                    if (visCue is GroupCueViewModel group
-                        && pos.group != null
-                        && group != pos.group
-                        && !pos.group.HasParent(group))
-                        i += group.Cues.TotalCount - 1;
-                    continue;
-                }
-                if (localPos == pos.index)
-                {
-                    visPos = i;
-                    break;
-                }
-                localPos++;
-            }
-        }
+        if (pos.group == null && CueList.Count == 0 || visualCues.Count == 0)
+            return 0;
 
-        if (visPos >= 0)
-            return visPos;
-
-        if (pos.index > 0)
+        if (pos.index == 0)
         {
-            // Otherwise pick the end of the current sublist
-            if (pos.group == null)
-                visPos = visualCues.Count;
-            else
-            {
-                var groupPos = FindVisualIndex(pos.group);
-                if (groupPos != -1)
-                {
-                    // Scan till the end of this group
-                    visPos = groupPos + 1;
-                    for (; visPos < visualCues.Count; visPos++)
-                    {
-                        var visCue = visualCues[visPos];
-                        if (!visCue.HasParent(pos.group))
-                            break;
-                    }
-                    //visPos--;
-                }
-            }
-        }
-        else if (pos.index == 0)
-        {
-            // Otherwise pick the start of the sublist
+            // Pick the first visual index in the subist
             if (pos.group == null)
                 visPos = 0;
             else
@@ -1767,8 +1810,30 @@ public class VisualCueList : IReadOnlyList<CueViewModel>, INotifyCollectionChang
                     visPos = groupPos + 1;
             }
         }
+        else if (pos.index > 0)
+        {
+            // Otherwise pick the visual index of a cue in the sublist
+            var siblingPos = ClampCuePos(pos - 1, false);
+            var last = FindLastDescendant(siblingPos); // Find the last cue which descends from the 
+            if (FindVisualIndex(last, out var ind))
+                visPos = ind + 1;
+        }
 
         return visPos;
+
+        CueViewModel FindLastDescendant(CuePosition pos)
+        {
+            var list = pos.group != null ? pos.group.Cues.Cues : CueList.Cues;
+            CueViewModel? last = pos.index > list.Count ? pos.group : list[pos.index];
+
+            if (last == null)
+                return list[^1];
+
+            while (last is GroupCueViewModel group && !group.IsCollapsed && group.Cues.Count > 0)
+                last = group.Cues[^1];
+
+            return last;
+        }
     }
 
     /// <summary>
@@ -1800,6 +1865,7 @@ public class VisualCueList : IReadOnlyList<CueViewModel>, INotifyCollectionChang
             var removed = visualCues.Slice(startInd, toRemove);
             // Remove from visual list
             visualCues.RemoveRange(startInd, toRemove);
+            UpdateVisualIndexCache(startInd);
             OnCollectionChanged(NotifyCollectionChangedAction.Remove, removed, startInd);
         }
         else
@@ -1817,6 +1883,7 @@ public class VisualCueList : IReadOnlyList<CueViewModel>, INotifyCollectionChang
                     subgroup.OnCollapse += OnVisualGroupCollapsed;
                 i++;
             }
+            UpdateVisualIndexCache(startInd);
             OnCollectionChanged(NotifyCollectionChangedAction.Add, subcueInst.ToArray(), startInd);
         }
     }
@@ -1852,11 +1919,13 @@ public class VisualCueList : IReadOnlyList<CueViewModel>, INotifyCollectionChang
         // Clear the visual cache
         visualCues.Clear();
         cuesDict.Clear();
+        visualIndexCache.Clear();
 
         // Re-create the visual cue list from scratch
         int visPos = 0;
         foreach (var (cue, pos) in cues.EnumerateVisiblePositions())
         {
+            visualIndexCache[cue] = visPos;
             visualCues.Add(cue);
             AddCueToDict(cue);
             if (cue is GroupCueViewModel subgroup)

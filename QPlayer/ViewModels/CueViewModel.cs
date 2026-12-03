@@ -68,12 +68,13 @@ public abstract partial class CueViewModel : BindableViewModel<Cue>
     /// <see langword="null"/> if this cue is not part of a group.
     /// </summary>
     public string? ParentId => parent?.fullQID;
+    internal string? ParentIdPreview => ParentId == null ? string.Empty : $"{ParentId}-";
     private CueViewModel? parent;
     /// <summary>
     /// The direct ancestor of this cue (ie: the group cue this cue belongs to) or 
     /// <see langword="null"/> if this cue is not part of a group.
     /// </summary>
-    [Reactive("Parent"), ChangesProp(nameof(ParentId)), ModelCustomBinding(nameof(VM2M_Parent), nameof(M2VM_Parent))] 
+    [Reactive("Parent"), ModelCustomBinding(nameof(VM2M_Parent), nameof(M2VM_Parent))] 
     private CueViewModel? Parent_Template
     {
         get => parent;
@@ -324,6 +325,9 @@ public abstract partial class CueViewModel : BindableViewModel<Cue>
     /// <param name="waitForCue">Optionally, a cue to wait for it's <see cref="OnCompleted"/> event before starting this cue.</param>
     public virtual void DelayedGo(CueViewModel? waitForCue = null)
     {
+        if (!isInitialised)
+            InitResources(); // Defensive init, should never happen
+
         PluginLoader.OnGo(this);
 
         if (waitForCue != null && waitForCue.Duration != TimeSpan.Zero)
@@ -503,7 +507,19 @@ public abstract partial class CueViewModel : BindableViewModel<Cue>
         return false;
     }
 
+    /// <summary>
+    /// Returns a CSV representation of basic parameters of this cue for external applications to consume.
+    /// </summary>
+    /// <returns></returns>
+    public virtual string ToCSV()
+    {
+        return string.Join(',', typeDisplayName, FullQID, EscapeCSV(NamePreview), Trigger, Enabled, Delay, Duration, LoopCount, LoopMode, RemoteNode);
+        static string EscapeCSV(string x) => $"\"{x.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
+    }
+
     private static readonly PropertyChangedEventArgs FullQIDChanged = new(nameof(FullQID));
+    private static readonly PropertyChangedEventArgs ParentIdChanged = new(nameof(ParentId));
+    private static readonly PropertyChangedEventArgs ParentIdPreviewChanged = new(nameof(ParentIdPreview));
     protected internal virtual void UpdateFullQID()
     {
         if (dispatcher == null || !dispatcher.CheckAccess())
@@ -517,6 +533,8 @@ public abstract partial class CueViewModel : BindableViewModel<Cue>
 
         mainViewModel.Cues.NotifyQIDChanged(old, fullQID, this);
         OnPropertyChanged(FullQIDChanged);
+        OnPropertyChanged(ParentIdChanged);
+        OnPropertyChanged(ParentIdPreviewChanged);
     }
 
     private static void VM2M_Colour(CueViewModel vm, Cue m) => m.colour = (SerializedColour)vm.Colour;

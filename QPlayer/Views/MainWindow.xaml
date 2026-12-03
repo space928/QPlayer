@@ -48,6 +48,8 @@
         <KeyBinding Gesture="CTRL+Z" Command="{Binding UndoCommand}"/>
         <KeyBinding Gesture="CTRL+Shift+Z" Command="{Binding RedoCommand}"/>
         <KeyBinding Gesture="CTRL+A" Command="{Binding SelectAllCommand}"/>
+        <KeyBinding Gesture="CTRL+C" Command="{Binding CopyCommand}"/>
+        <KeyBinding Gesture="CTRL+V" Command="{Binding PasteCommand}"/>
     </Window.InputBindings>
     <Grid x:Name="MainGrid">
         <Grid.RowDefinitions>
@@ -253,10 +255,11 @@
                             </local:CueListItemsControl.ItemTemplate>
                         </local:CueListItemsControl>
                         <Grid MaxWidth="200" Margin="80" Height="{Binding 
-                            RelativeSource={RelativeSource AncestorType=ScrollViewer}, 
-                            Path=ActualHeight,
-                            Converter={StaticResource MultiplyByConverter},
-                            ConverterParameter=0.5}" Opacity="0.5" RowDefinitions="*,65,65,*">
+                              RelativeSource={RelativeSource AncestorType=ScrollViewer}, 
+                              Path=ActualHeight,
+                              Converter={StaticResource MultiplyByConverter},
+                              ConverterParameter=0.5}" Opacity="0.5" RowDefinitions="*,65,65,*"
+                              Visibility="{Binding EditMode, Converter={StaticResource VisibilityConverter}}">
                             <Button Content="Create Cue" Height="30" Grid.Row="1" Command="{Binding CreateCueMenuCommand}"/>
                             <TextBlock Text="Or drag media files here" FontStyle="Italic" TextAlignment="Center" Grid.Row="2"/>
                         </Grid>
@@ -265,7 +268,7 @@
             </DockPanel>
             <!--#endregion-->
             <!--#region Cue Editor-->
-            <TabControl x:Name="CueEditor" Grid.Column="2" Margin="5,0,0,0" Visibility="{Binding ShowMode, Converter={StaticResource VisibilityConverter}, ConverterParameter=True}">
+            <TabControl x:Name="CueEditor" Grid.Column="2" Margin="5,0,0,0" Visibility="{Binding EditMode, Converter={StaticResource VisibilityConverter}}">
                 <TabItem Header="Selected Cue">
                     <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
                         <local:CueEditor x:Name="CueEditorInst" DataContext="{Binding SelectedCue}"/>

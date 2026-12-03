@@ -435,7 +435,7 @@ public partial class SoundCueViewModel : CueViewModel, IMediaCue
             });*/
 
             // Make sure this happens on the UI thread...
-            if (dispatcher != null)
+            if (pk != null && pk.Value.fs != 0 && dispatcher != null)
             {
                 await dispatcher.InvokeAsync(() =>
                 {
@@ -447,7 +447,7 @@ public partial class SoundCueViewModel : CueViewModel, IMediaCue
                     OnPropertyChanged(nameof(Duration));
                 });
             }
-            return pk.fs != 0; // basic sanity check that the peak file is valid.
+            return pk != null && pk?.fs != 0; // basic sanity check that the peak file is valid.
         }
         catch (Exception ex)
         {

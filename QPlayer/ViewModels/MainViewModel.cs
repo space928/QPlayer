@@ -92,7 +92,7 @@ public partial class MainViewModel : ObservableObject
     [Reactive] private readonly RelayCommand openLogCommand;
     [Reactive] private readonly RelayCommand openRemoteNodesCommand;
     [Reactive] private readonly RelayCommand openSetttingsCommand;
-    [Reactive] private readonly EditModeCommand openOnlineManualCommand;
+    [Reactive] private readonly EditModeCommand openOnlineManualCommand;  
     [Reactive] private readonly RelayCommand openAboutCommand;
     [Reactive] private readonly RelayCommand openPluginManagerCommand;
 
@@ -114,6 +114,8 @@ public partial class MainViewModel : ObservableObject
     [Reactive] private readonly EditModeCommand groupCuesCommand;
     [Reactive] private readonly EditModeCommand ungroupCuesCommand;
     [Reactive] private readonly EditModeCommand selectAllCommand;
+    [Reactive] private readonly EditModeCommand copyCommand;
+    [Reactive] private readonly EditModeCommand pasteCommand;
 
     [Reactive] private readonly RelayCommand goCommand;
     [Reactive] private readonly RelayCommand pauseCommand;
@@ -229,6 +231,7 @@ public partial class MainViewModel : ObservableObject
         MaxRecursionDepth = 5
     };
     internal static readonly NumberFormatInfo numberFormat = CultureInfo.InvariantCulture.NumberFormat;
+    internal static readonly string QPlayerClipboardFormat = "QPlayer.Cue";
 
     //public static DateTime dbg_cueStartTime;
 
@@ -310,6 +313,8 @@ public partial class MainViewModel : ObservableObject
         groupCuesCommand = new(GroupCuesExecute, this);
         ungroupCuesCommand = new(UngroupCuesExecute, this);
         selectAllCommand = new(SelectAllExecute, this);
+        copyCommand = new(CopyCueSelExecute, this);
+        pasteCommand = new(PasteCueSelExecute, this);
 
         goCommand = new(GoExecute);
         pauseCommand = new(Pause);
@@ -822,6 +827,48 @@ public partial class MainViewModel : ObservableObject
     public void SelectAllExecute()
     {
         MultiSelect(Cues.EnumerateAll());
+    }
+
+    /// <summary>
+    /// Copies the currently selected cues to the clipboard.
+    /// </summary>
+    public void CopyCueSelExecute()
+    {
+        DataObject data = new();
+        var json = JsonSerializer.Serialize(GetDeduplicatedCues(multiSelection).ToArray(), jsonSerializerOptions);
+        var csv = string.Join('\n', multiSelection.Select(x => x.ToCSV()));
+        data.SetData(DataFormats.CommaSeparatedValue, csv);
+        data.SetData(DataFormats.UnicodeText, csv);
+        data.SetData(QPlayerClipboardFormat, json);
+        Clipboard.SetDataObject(data, true);
+
+        IEnumerable<Cue> GetDeduplicatedCues(IEnumerable<CueViewModel> src)
+        {
+            foreach (var cue in CueList.GetCues(CueList.GetPositionsSorted(src, true)))
+                if (cue.BoundModel is Cue model)
+                    yield return model;
+        }
+    }
+
+    /// <summary>
+    /// Pastes cues from the clipboard after the currently selected cue.
+    /// </summary>
+    public void PasteCueSelExecute()
+    {
+        if (Clipboard.GetDataObject() is not IDataObject data || !data.GetDataPresent(QPlayerClipboardFormat))
+            return;
+
+        if (data.GetData(QPlayerClipboardFormat) is not string json)
+            return;
+        if (JsonSerializer.Deserialize<Cue?[]>(json, jsonSerializerOptions) is not Cue[] cues)
+            return;
+
+        using var _ = UndoManager.ScopedGroup($"Pasted {cues.Length} cues");
+        foreach (var cue in cues)
+        {
+            if (cue is not null)
+                CreateCue(cue);
+        }
     }
 
     internal void ShowCreateCueMenuExecute()

@@ -8,6 +8,7 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Text;
 using System.Windows;
 using System.Windows.Threading;
@@ -15,6 +16,7 @@ using static QPlayer.Views.LibraryImports;
 
 namespace QPlayer.Views;
 
+[SupportedOSPlatform("windows")]
 partial class QPlayerSplashScreen : IDisposable
 {
     private readonly Stream? imgResStream;

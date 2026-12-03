@@ -13,37 +13,47 @@
             <RowDefinition x:Name="TextRow" MaxHeight="22"/>
         </Grid.RowDefinitions>
         <!--<StackPanel DataContext="{Binding RelativeSource={RelativeSource AncestorType=local:Knob}}">-->
-            <Grid x:Name="KnobGrid" Height="{Binding ActualWidth, RelativeSource={RelativeSource Self}}">
-                <Ellipse x:Name="KnobEllipse" 
-                         MouseDown="KnobEllipse_MouseDown" MouseUp="KnobEllipse_MouseUp" MouseMove="KnobEllipse_MouseMove" MouseLeave="KnobEllipse_MouseLeave"
-                         StrokeThickness="1" ToolTip="{Binding ValueText}">
-                    <Ellipse.Style>
-                        <Style TargetType="{x:Type Ellipse}">
-                            <Setter Property="Fill" Value="{DynamicResource AREghZyBrush.Primary.2.Background.Static}"/>
-                            <Setter Property="Stroke" Value="{DynamicResource AREghZyBrush.Primary.2.Border.Static}"/>
-                            <Style.Triggers>
-                                <Trigger Property="IsMouseOver" Value="True">
-                                    <Trigger.Setters>
-                                        <Setter Property="Fill" Value="{DynamicResource AREghZyBrush.Primary.2.Background.MouseOver}"/>
-                                        <Setter Property="Stroke" Value="{DynamicResource AREghZyBrush.Primary.2.Border.MouseOver}"/>
-                                    </Trigger.Setters>
-                                </Trigger>
-                            </Style.Triggers>
-                        </Style>
-                    </Ellipse.Style>
-                </Ellipse>
-                <Rectangle x:Name="KnobMarker" Width="4" Fill="{Binding Stroke, ElementName=KnobEllipse}" IsHitTestVisible="False">
-                    <Rectangle.RenderTransform>
-                        <TransformGroup>
-                            <ScaleTransform ScaleY="0.5"/>
-                            <RotateTransform Angle="0" x:Name="KnobMarkerRot"/>
-                        </TransformGroup>
-                    </Rectangle.RenderTransform>
-                </Rectangle>
-                <TextBlock x:Name="ValueLabel" Text="{Binding ValueText}" Opacity="0.85" Visibility="Hidden" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" FontSize="10" IsHitTestVisible="False"/>
-                <local:TextField x:Name="ValueTextField" Text="{Binding Value}" ReturnValidates="True" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center" LostKeyboardFocus="ValueTextField_LostKeyboardFocus"/>
-            </Grid>
-            <TextBlock Grid.Row="1" Margin="2" Text="{Binding Label}" TextAlignment="Center"/>
+        <Grid x:Name="KnobGrid" Height="{Binding ActualWidth, RelativeSource={RelativeSource Self}}">
+            <Ellipse x:Name="KnobEllipse"
+                     MouseDown="KnobEllipse_MouseDown" MouseUp="KnobEllipse_MouseUp" MouseMove="KnobEllipse_MouseMove" MouseLeave="KnobEllipse_MouseLeave"
+                     StrokeThickness="1" ToolTip="{Binding ValueText}">
+                <Ellipse.Style>
+                    <Style TargetType="{x:Type Ellipse}">
+                        <Setter Property="Fill" Value="{DynamicResource AREghZyBrush.Primary.2.Background.Static}"/>
+                        <Setter Property="Stroke" Value="{DynamicResource AREghZyBrush.Primary.2.Border.Static}"/>
+                        <Style.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Trigger.Setters>
+                                    <Setter Property="Fill" Value="{DynamicResource AREghZyBrush.Primary.2.Background.MouseOver}"/>
+                                    <Setter Property="Stroke" Value="{DynamicResource AREghZyBrush.Primary.2.Border.MouseOver}"/>
+                                </Trigger.Setters>
+                            </Trigger>
+                        </Style.Triggers>
+                    </Style>
+                </Ellipse.Style>
+            </Ellipse>
+            <Rectangle x:Name="KnobMarker" Width="4" RadiusX="2" RadiusY="2" IsHitTestVisible="False">
+                <Rectangle.Style>
+                    <Style TargetType="{x:Type Rectangle}">
+                        <Setter Property="Fill" Value="{DynamicResource AREghZyBrush.Primary.4.Border.Static}"/>
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsMouseOver, ElementName=KnobEllipse}" Value="True">
+                                <Setter Property="Fill" Value="{DynamicResource AREghZyBrush.Primary.4.Border.MouseOver}"/>
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Rectangle.Style>
+                <Rectangle.RenderTransform>
+                    <TransformGroup>
+                        <ScaleTransform ScaleY="0.5"/>
+                        <RotateTransform Angle="0" x:Name="KnobMarkerRot"/>
+                    </TransformGroup>
+                </Rectangle.RenderTransform>
+            </Rectangle>
+            <TextBlock x:Name="ValueLabel" Text="{Binding ValueText}" Opacity="0.85" Visibility="Hidden" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" FontSize="10" IsHitTestVisible="False"/>
+            <local:TextField x:Name="ValueTextField" Text="{Binding Value}" ReturnValidates="True" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center" LostKeyboardFocus="ValueTextField_LostKeyboardFocus"/>
+        </Grid>
+        <TextBlock Grid.Row="1" Margin="2" Text="{Binding Label}" TextAlignment="Center"/>
         <!--</StackPanel>-->
     </Grid>
 </UserControl>
